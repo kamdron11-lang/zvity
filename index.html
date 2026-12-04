@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Форма повідомлень</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:560px;margin:0 auto;padding:16px;background:#fff;color:#111}
+label{display:block;margin-top:10px;font-size:14px}
+textarea,input,select{width:100%;box-sizing:border-box;padding:9px;font-size:16px;margin-top:3px}
+button{padding:12px;font-size:16px;margin:8px 8px 0 0}
+pre{white-space:pre-wrap;background:#f1f1f1;padding:12px;border-radius:6px}
+</style>
+</head>
+<body>
+<details><summary>Налаштування списків (зберігаються лише на цьому пристрої)</summary>
+<label for="set_crew">Екіпажі, по одному в рядку</label><textarea id="set_crew" rows="6"></textarea>
+<label for="set_pilot">Пілоти, по одному в рядку</label><textarea id="set_pilot" rows="10"></textarea>
+<button type="button" id="setSave">Зберегти списки</button>
+</details>
+<form id="f" autocomplete="off"></form>
+<h3>Довгий звіт</h3>
+<pre id="out"></pre>
+<button type="button" id="copy">Копіювати</button>
+<h3>Короткий звіт</h3>
+<pre id="short"></pre>
+<button type="button" id="copyShort">Копіювати</button>
+<h3>Звіт в Дельту</h3>
+<pre id="delta"></pre>
+<button type="button" id="copyDelta">Копіювати</button>
+<button type="button" id="clear">Очистити все</button>
+<script>
+// [ключ, підпис у повідомленні, підказка, тип]
+const fields = [
+ ["start","Дата та час пуску: ","ДД.ММ.РРРР ГГ:ХХ","dt"],
+ ["event","Дата та час події: ","ДД.ММ.РРРР ГГ:ХХ","dt"],
+ ["coord","Координати: ","00A AA 00000 00000"],
+ ["place","Населений пункт: ","Населений пункт, область, країна"],
+ ["dist","Дистанція до цілі: ","лише число","km"],
+ ["mean","Засіб: ","","fixed","Б2"],
+ ["serial","Серійний номер засобу: ",""],
+ ["crew","Екіпаж: ","","select",[]],
+ ["pilot","Пілот: ","","select",[]],
+ ["num","№ вильоту: ","","select",["1","2","3","4"]],
+ ["ammo","Боєприпас: ","","list",[]],
+ ["target","Ціль: ",""],
+ ["result","Результат: ","","select",["Уражено","Не уражено"]],
+ ["fix","Фіксація: ","","fixed","без фіксації"]
+];
+const form = document.getElementById("f"), out = document.getElementById("out"), copy = document.getElementById("copy");
+
+function load(key, def) {
+  try { const v = JSON.parse(localStorage.getItem((key === "crew" ? "list2_" : "list_") + key)); if (Array.isArray(v)) return v; } catch {}
+  return [...def];
+}
+function save(key, items) {
+  try { localStorage.setItem((key === "crew" ? "list2_" : "list_") + key, JSON.stringify(items)); } catch {}
+}
+function button(text, action) {
+  const b = document.createElement("button");
+  b.type = "button"; b.textContent = text; b.onclick = action;
+  return b;
+}
+
+// підтвердження другим натисканням (системні вікна працюють не всюди)
+function twoTap(b, action) {
+  const text = b.textContent; let timer;
+  b.onclick = () => {
+    if (timer) { clearTimeout(timer); timer = null; b.textContent = text; action(); return; }
+    b.textContent = "Натисніть ще раз";
+    timer = setTimeout(() => { timer = null; b.textContent = text; }, 3000);
+  };
+  return b;
+}
+
+// маска координат: 00A AA 00000 00000
+function formatCoord(text) {
+  const cyr = "АВЕІКМНОРСТХ", lat = "ABEIKMHOPCTX";
+  const shape = "99AAA9999999999"; // 9 - цифра, A - літера
+  let r = "";
+  for (let c of text.toUpperCase()) {
+    if (cyr.includes(c)) c = lat[cyr.indexOf(c)];
+    if (r.length < shape.length && (shape[r.length] === "9" ? /\d/ : /[A-Z]/).test(c)) r += c;
+  }
+  return [r.slice(0, 3), r.slice(3, 5), r.slice(5, 10), r.slice(10)].filter(Boolean).join(" ");
+}
+function mask(field) {
+  field.autocapitalize = "characters"; field.spellcheck = false;
+  field.addEventListener("input", () => {
+    const atEnd = field.selectionStart === field.value.length;
+    const before = formatCoord(field.value.slice(0, field.selectionStart)).length;
+    field.value = formatCoord(field.value);
+    if (!atEnd) field.setSelectionRange(before, before);
+  });
+}
+
+// власний вибір дати й часу з кнопкою ОК
+function picker(box, field) {
+  field.readOnly = true; field.placeholder = "Натисніть, щоб обрати";
+  const panel = document.createElement("div"), date = document.createElement("input");
+  const hour = document.createElement("select"), min = document.createElement("select");
+  const two = n => String(n).padStart(2, "0");
+  panel.hidden = true; date.type = "date";
+  date.setAttribute("aria-label", "Дата");
+  hour.setAttribute("aria-label", "Години"); min.setAttribute("aria-label", "Хвилини");
+  for (let n = 0; n < 24; n++) hour.add(new Option(two(n) + " год", two(n)));
+  for (let n = 0; n < 60; n++) min.add(new Option(two(n) + " хв", two(n)));
+  panel.append(date, hour, min, button("ОК", () => {
+    if (!date.value) { date.focus(); return; }
+    const [y, m, d] = date.value.split("-");
+    field.value = `${d}.${m}.${y} ${hour.value}:${min.value}`;
+    panel.hidden = true; render();
+  }));
+  field.onclick = () => {
+    const v = field.value.match(/^(\d\d)\.(\d\d)\.(\d{4}) (\d\d):(\d\d)$/), now = new Date();
+    date.value = v ? `${v[3]}-${v[2]}-${v[1]}` : `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+    hour.value = v ? v[4] : two(now.getHours());
+    min.value = v ? v[5] : two(now.getMinutes());
+    panel.hidden = false;
+  };
+  box.append(panel);
+}
+
+for (const [key, label, hint, type, def] of fields) {
+  if (type === "fixed") continue;
+  const box = document.createElement("div"), l = document.createElement("label");
+  l.textContent = label.replace(/\s*:\s*$/, ""); l.htmlFor = key;
+  const isSelect = type === "list" || type === "select";
+  const i = document.createElement(isSelect ? "select" : "input");
+  i.name = i.id = key;
+  box.append(l, i); form.appendChild(box);
+  if (isSelect) {
+    let items = type === "list" || key === "crew" || key === "pilot" ? load(key, def) : def;
+    const fill = chosen => {
+      i.replaceChildren(new Option("— оберіть —", ""), ...items.map(x => new Option(x, x)));
+      i.value = chosen;
+    };
+    fill("");
+    if (type === "list") {
+      const add = document.createElement("input");
+      add.placeholder = "Нове значення"; add.id = key + "_new";
+      const doAdd = () => {
+        const v = add.value.trim();
+        if (!v) { add.focus(); return; }
+        if (!items.includes(v)) items.push(v);
+        save(key, items); fill(v); add.value = ""; render();
+      };
+      add.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); doAdd(); } });
+      box.append(add, button("+ Додати", doAdd), twoTap(button("Видалити обране"), () => {
+        items = items.filter(x => x !== i.value);
+        save(key, items); fill(""); render();
+      }));
+    }
+  } else {
+    i.placeholder = hint;
+    if (type === "dt") picker(box, i);
+    if (key === "coord") mask(i);
+    if (type === "km") i.inputMode = "numeric";
+  }
+}
+
+function shortReport() {
+  const v = key => form.elements[key].value.trim();
+  const day = key => v(key).split(" ")[0];
+  const [town = "", region = ""] = v("place").split(",").map(x => x.trim());
+  const place = [town.toUpperCase(), region.replace(/\.+$/, "")].filter(Boolean).join(", ");
+  return [
+    "Дата: " + (v("start") || v("event") ? day("start") + " / " + day("event") : ""),
+    "Витрата: Б-2 1 од.",
+    "Координати: " + v("coord"),
+    "Назва: " + v("target"),
+    "Розташування: " + (place ? place + ".." : ""),
+    "Результат: " + (v("result") ? v("result").toLowerCase() + ";" : "")
+  ].join("\n");
+}
+
+function deltaReport() {
+  const v = key => form.elements[key].value.trim();
+  return [
+    "Екіпаж: " + v("crew"),
+    "№ вильоту: " + v("num"),
+    "н.п. " + v("place").split(",")[0].trim().toUpperCase(),
+    "Ціль: " + v("target"),
+    "Результат: " + v("result").toLowerCase()
+  ].join("\n");
+}
+
+function render() {
+  out.textContent = fields.map(([key, label, , type, def]) => {
+    if (type === "fixed") return label + def;
+    let v = form.elements[key].value.trim();
+    if (type === "dt") v = v.replace(/^(\d+)-(\d+)-(\d+)T(\d+:\d+).*$/, "$3.$2.$1 $4");
+    return label + v + (type === "km" && v ? " км" : "");
+  }).join("\n");
+  copy.textContent = "Копіювати";
+  document.getElementById("short").textContent = shortReport();
+  document.getElementById("copyShort").textContent = "Копіювати";
+  document.getElementById("delta").textContent = deltaReport();
+  document.getElementById("copyDelta").textContent = "Копіювати";
+}
+form.addEventListener("input", render);
+form.addEventListener("submit", e => e.preventDefault());
+
+function copyFrom(btn, el) {
+  btn.onclick = async () => {
+    try { await navigator.clipboard.writeText(el.textContent); }
+    catch {
+      const r = document.createRange(); r.selectNodeContents(el);
+      getSelection().removeAllRanges(); getSelection().addRange(r);
+      if (!document.execCommand("copy")) { btn.textContent = "Скопіюйте виділений текст вручну"; return; }
+    }
+    btn.textContent = "Скопійовано ✓";
+  };
+}
+copyFrom(copy, out);
+copyFrom(document.getElementById("copyShort"), document.getElementById("short"));
+copyFrom(document.getElementById("copyDelta"), document.getElementById("delta"));
+twoTap(document.getElementById("clear"), () => { form.reset(); render(); });
+for (const key of ["crew", "pilot"]) document.getElementById("set_" + key).value = load(key, []).join("\n");
+document.getElementById("setSave").onclick = () => {
+  for (const key of ["crew", "pilot"]) {
+    const items = [...new Set(document.getElementById("set_" + key).value.split("\n").map(x => x.trim()).filter(Boolean))];
+    save(key, items);
+    const el = form.elements[key], chosen = el.value;
+    el.replaceChildren(new Option("— оберіть —", ""), ...items.map(x => new Option(x, x)));
+    el.value = items.includes(chosen) ? chosen : "";
+  }
+  render();
+};
+render();
+</script>
+</body>
+</html>
